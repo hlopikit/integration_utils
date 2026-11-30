@@ -90,9 +90,8 @@ class StartViewTests(SimpleTestCase):
         request = RequestFactory().post('/?return_to=/hr/absense?users=1%26users=2', {'AUTH_ID': 'test-token'})
         request.bitrix_user_token = Mock()
         request.bitrix_user_token.signed_pk.return_value = 'test-signed-token'
-        with patch('integration_utils.bitrix24.bitrix_user_auth.main_auth.authenticate_on_start_application'), \
-                patch('integration_utils.bitrix24.bitrix_user_auth.main_auth.set_auth_cookie', side_effect=lambda response, _: response):
-            response = start.__wrapped__(request)
+        with patch('integration_utils.bitrix24.bitrix_user_auth.main_auth.authenticate_on_start_application'):
+            response = start(request)
 
         self.assertContains(response, "location.href = '/hr/absense?users\\u003D1\\u0026users\\u003D2'")
         self.assertNotContains(response, 'return_to=')
