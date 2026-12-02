@@ -5,7 +5,7 @@ import math
 import sys
 import traceback
 import warnings
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from threading import Condition
@@ -20,7 +20,7 @@ class TelegramLogger:
 
     token — токен бота.
     chat_id — чат или канал.
-    usernames — кого упомянуть в error и critical. Список строк, @ можно не писать.
+    usernames — кого упомянуть в error и critical. Итерируемый набор строк, @ можно не писать.
     topics — необязательно, словарь {уровень logging: id топика}.
     level — минимальный уровень, по умолчанию DEBUG.
     timeout — (таймаут соединения, таймаут чтения), секунды: (3.5, 10). Одно число задаёт одинаковый таймаут для соединения и чтения.
@@ -47,11 +47,17 @@ class TelegramLogger:
         if not chat_id:
             raise ValueError('chat_id is required')
 
-        if not isinstance(usernames, Iterable):
-            raise TypeError('usernames must be a iterable')
+        if isinstance(usernames, (str, bytes)) or not isinstance(usernames, Iterable):
+            raise TypeError('usernames must be an iterable of strings')
 
-        if not all(isinstance(user, str) and user.lstrip('@').strip() for user in usernames):
-            raise ValueError('usernames must contain non-empty strings')
+        normalized_usernames = []
+        for user in usernames:
+            if not isinstance(user, str):
+                raise ValueError('usernames must contain non-empty strings')
+            username = user.strip().lstrip('@').strip()
+            if not username:
+                raise ValueError('usernames must contain non-empty strings')
+            normalized_usernames.append('@' + username)
 
         if isinstance(timeout, (int, float)):
             timeout = (timeout, timeout)
@@ -72,7 +78,7 @@ class TelegramLogger:
 
         self._token = token
         self.chat_id = chat_id
-        self.usernames = tuple(dict.fromkeys('@' + user.strip().lstrip('@') for user in usernames))
+        self.usernames = tuple(dict.fromkeys(normalized_usernames))
         self.topics = dict(topics or {})
         self.level = level
         self.timeout = timeout
@@ -153,7 +159,7 @@ class TelegramLogger:
             self._pending += 1
 
             try:
-                self._executor.submit(self._deliver, messages, self.topics.get(level))
+                task = self._executor.submit(self._deliver, messages, self.topics.get(level))
             except Exception as exc:
                 self._pending -= 1
 
@@ -163,6 +169,14 @@ class TelegramLogger:
                 self._warn('TelegramLogger enqueue failed: ' + type(exc).__name__)
 
                 return None
+
+            task.add_done_callback(self._task_done)
+
+    def _task_done(self, _task: Future):
+        with self._lock:
+            self._pending -= 1
+            if not self._pending:
+                self._lock.notify_all()
 
     def flush(self):
         """Дождаться отправки сообщений, которые уже стоят в очереди."""
@@ -180,21 +194,9 @@ class TelegramLogger:
         with self._lock:
             self._closed = True
             executor = self._executor
-            self._executor = None
 
-        if executor is None:
-            return
-
-        if wait:
-            self.flush()
-            executor.shutdown()
-            return
-
-        executor.shutdown(wait=False, cancel_futures=True)
-
-        with self._lock:
-            self._pending = 0
-            self._lock.notify_all()
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=not wait)
 
     def _format(
         self,
@@ -311,13 +313,6 @@ class TelegramLogger:
 
         except Exception as exc:
             self._warn('TelegramLogger delivery failed: ' + type(exc).__name__)
-
-        finally:
-            with self._lock:
-                if self._pending:
-                    self._pending -= 1
-                if not self._pending:
-                    self._lock.notify_all()
 
     @staticmethod
     def _warn(message: str):
