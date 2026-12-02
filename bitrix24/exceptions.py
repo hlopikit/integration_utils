@@ -2,6 +2,8 @@ import six
 from requests import Response
 from django.http import JsonResponse
 
+from integration_utils.bitrix24.functions.log_metadata import batch_error_details, error_details
+
 STRING_TYPES = six.string_types
 INTEGER_TYPES = six.integer_types
 
@@ -87,7 +89,11 @@ class BitrixApiError(BitrixApiException):
         self.token = token
 
     def __str__(self):
-        return f"{self.json_response}, {self.status_code}, {self.message}, token={self.token}"
+        # Полное тело, message и token остаются в атрибутах; поля ошибки нужны для диагностики.
+        status = self.status_code if type(self.status_code) is int else 'unknown'
+        return f'{type(self).__name__}(HTTP {status}, error={self.error!r}, error_description={self.error_description!r})'
+
+    __repr__ = __str__
 
     @property
     def error(self) -> str:
@@ -172,6 +178,7 @@ class BitrixApiError(BitrixApiException):
             self.is_mysql_query_error,
             self.is_portal_blocked_by_license_scanner,
             self.is_internal_error_adding_list_element,
+            self.is_message_not_added,
         ]):
             return True
         return False
@@ -591,7 +598,7 @@ class BitrixApiError(BitrixApiException):
         status = status or 500
         json_error_response = JsonResponse(self.dict(), status=status)
         if status >= 500:
-            # skip django reports for 5xx responses
+            # Не создаём отчёты Django для ответов с кодом 5xx.
             json_error_response._has_been_logged = True
         return json_error_response
 
@@ -654,7 +661,17 @@ class BatchFailed(BitrixApiException):
         self.reason = reason
 
     def __str__(self):
-        return f"{self.reason}"
+        if isinstance(self.reason, Response):
+            try:
+                error_response = self.reason.json()
+            except (ValueError, TypeError):
+                return f'{type(self).__name__}(HTTP {self.reason.status_code})'
+            return f'{type(self).__name__}(HTTP {self.reason.status_code}, {error_details(error_response)})'
+        iter_errors = getattr(self.reason, 'iter_errors', None)
+        errors = dict(iter_errors()) if callable(iter_errors) else self.reason
+        return f'{type(self).__name__}({batch_error_details(errors)})'
+
+    __repr__ = __str__
 
 
 class BatchApiCallError(BatchFailed):
@@ -746,7 +763,9 @@ class BaseRequestException(BitrixApiException):
         return 'Не удалось выполнить запрос к Битрикс24'
 
     def __str__(self):
-        return f"{self.requests_exception}"
+        return f'{type(self).__name__}({type(self.requests_exception).__name__})'
+
+    __repr__ = __str__
 
 
 class BitrixRequestException(BaseRequestException):

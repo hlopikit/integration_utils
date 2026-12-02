@@ -1,12 +1,12 @@
 import time
 import urllib
-from pprint import pformat
 from typing import Tuple, Union
 from urllib.parse import urlparse
 
 import requests
 from django.conf import settings
 from django.utils.encoding import force_str
+from django.views.decorators.debug import sensitive_variables
 
 try:
     from requests import JSONDecodeError
@@ -18,6 +18,8 @@ except ImportError:
 from integration_utils.bitrix24.exceptions import BitrixConnectionError, BitrixTimeout, BitrixRequestException, BitrixApiServerError, BitrixApiError
 
 ConnectionToBitrixError = BitrixConnectionError
+
+from integration_utils.bitrix24.functions.log_metadata import log_context, response_log_metadata
 
 from settings import ilogger
 
@@ -38,6 +40,10 @@ class RawStringParam:
     __repr__ = lambda self: '<RawStringParam %r>' % self.value
 
 
+@sensitive_variables(
+    'url', 'converted_params', 'files', 'location', 'json_response',
+    'old_domain', 'new_domain',
+)
 def call_with_retries(url, converted_params,
                       retries_on_503=20, sleep_on_503_time=0.5,
                       timeout=DEFAULT_TIMEOUT, files=None):
@@ -50,6 +56,7 @@ def call_with_retries(url, converted_params,
     :raises BitrixApiServerError: Ошибка HTTP-сервера Битрикс или ошибка API без JSON-ответа
     """
     verify = getattr(settings, 'B24API_IGNORE_SSL_VERIFICATION', True)
+    log_params = log_context(url)
 
     try:
         # В истории Git есть фикс бага от 2021 года для crm.item и crm.type.
@@ -65,11 +72,11 @@ def call_with_retries(url, converted_params,
             verify=verify
         )
     except requests.ConnectionError as e:
-        raise BitrixConnectionError(requests_connection_error=e) from e
+        raise BitrixConnectionError(requests_connection_error=e) from None
     except requests.Timeout as e:
-        raise BitrixTimeout(requests_timeout=e, timeout=timeout) from e
+        raise BitrixTimeout(requests_timeout=e, timeout=timeout) from None
     except requests.RequestException as e:
-        raise BitrixRequestException(requests_exception=e) from e
+        raise BitrixRequestException(requests_exception=e) from None
     else:
         # Ошибка Nginx - 403 Forbidden
         if response.status_code == 403 and 'nginx' in response.text:
@@ -87,12 +94,7 @@ def call_with_retries(url, converted_params,
             raise BitrixApiServerError(has_resp=False, json_response=json_response, status_code=response.status_code, message='Bitrix 500 Internal Server Error')
         if response.status_code == 503:
             if retries_on_503 > 0:
-                ilogger.debug('retry_on_503', '{}'.format(pformat(dict(
-                    retries_left=retries_on_503,
-                    url=url,
-                    sleep_on_503_time=sleep_on_503_time,
-                    response=response,
-                ))))
+                ilogger.debug('retry_on_503', f"{log_params}, retries_left={retries_on_503}, delay={sleep_on_503_time}", params=log_params)
                 if sleep_on_503_time:
                     time.sleep(sleep_on_503_time)
                 return call_with_retries(
@@ -100,13 +102,10 @@ def call_with_retries(url, converted_params,
                     converted_params=converted_params,
                     retries_on_503=retries_on_503 - 1,
                     sleep_on_503_time=sleep_on_503_time + 0.25,
+                    timeout=timeout,
                 )
             else:
-                ilogger.warn('retry_503_exceeded', '{}'.format(pformat(dict(
-                    url=url,
-                    sleep_on_503_time=sleep_on_503_time,
-                    response=response,
-                ))))
+                ilogger.warn('retry_503_exceeded', f"{log_params}, delay={sleep_on_503_time}", params=log_params)
 
         elif response.status_code in [301, 302]:
             location = response.headers.get('location')
@@ -115,12 +114,7 @@ def call_with_retries(url, converted_params,
                 new_domain = urlparse(location).netloc
 
                 if old_domain != new_domain:
-                    ilogger.debug('retry_on_301_302', '{}'.format(pformat(dict(
-                        old_domain=old_domain,
-                        new_domain=new_domain,
-                        url=url,
-                        location=location,
-                    ))))
+                    ilogger.debug('retry_on_301_302', f"old_domain={log_params['portal_domain']}, new_domain={log_context(location)['portal_domain']}")
 
                     return call_with_retries(
                         url=location,
@@ -131,19 +125,16 @@ def call_with_retries(url, converted_params,
                         files=files,
                     )
 
-            ilogger.warn('retry_on_301_302_failed', '{}'.format(pformat(dict(
-                url=url,
-                location=location,
-                response=response,
-            ))))
+            ilogger.warn('retry_on_301_302_failed', f"{log_params}, redirect={log_context(location)}", params=log_params)
 
     return response
 
 
-# compat
+# Для совместимости со старым именем функции.
 call_with_fall_to_http = call_with_retries
 
 
+@sensitive_variables()
 def convert_params(form_data):
     """
     Рекурсивно, с помощью функции recursive_traverse проходит словарь/кортеж/список,
@@ -192,7 +183,7 @@ def convert_params(form_data):
             values = '' if values is None else values
 
             if not isinstance(values, RawStringParam):
-                # convert int, float, lazy_str to str
+                # Приводим числа и ленивые строки к обычной строке.
                 values = urllib.parse.quote(force_str(values))
             else:
                 values = str(values)
@@ -239,6 +230,10 @@ def convert_params(form_data):
     return u'&'.join(recursive_traverse(form_data))
 
 
+@sensitive_variables(
+    'domain', 'api_method', 'auth_token', 'params',
+    'converted_params', 'hook_key', 'url', 'data', 'data_time', 'operating',
+)
 def api_call(domain, api_method, auth_token, params=None, webhook=False, timeout=DEFAULT_TIMEOUT):
     """POST-запрос к Bitrix24 api
 
@@ -258,7 +253,7 @@ def api_call(domain, api_method, auth_token, params=None, webhook=False, timeout
     """
 
     log_tag = 'integration_utils.bitrix24.functions.api_call'
-    log_params = {'portal_domain': domain}
+    log_params = log_context(domain, api_method)
 
     # Работаем с копией, чтобы не подмешивать `auth` в исходный словарь вызывающего кода.
     params = dict(params or {})
@@ -278,33 +273,36 @@ def api_call(domain, api_method, auth_token, params=None, webhook=False, timeout
     if api_method != 'batch':
         try:
             data = response.json()
-        except JSONDecodeError as e:
+        except JSONDecodeError:
             ilogger.warning(
-                'response_json_decode_error', f"({e}): {domain=}, {response.text=}",
-                exc_info=True, params=log_params, tag=log_tag,
+                'response_json_decode_error', f"{log_params}, {response_log_metadata(response)}", params=log_params, tag=log_tag,
             )
         except Exception as e:
-            ilogger.error('response_json_exception', repr(e), params=log_params, tag=log_tag)
+            ilogger.error(f'response_json_exception_{type(e).__name__}', f"{log_params}, error_type={type(e).__name__}", exc_info=False, params=log_params, tag=log_tag)
         else:
             data_time = data.get('time', None)
             if data_time and isinstance(data_time, dict):
                 operating = data_time.get('operating', 0)
                 if operating > 300:
                     log_method = ilogger.info if operating < 400 else ilogger.warning
-                    log_method('method_operating', f"{domain}, {api_method}: {operating}", params=log_params, tag=log_tag)
+                    log_method('method_operating', f"{log_params}, operating={operating}", params=log_params, tag=log_tag)
 
     t = time.time()
 
-    ilogger.info('bitrix_request', f"{t}\n{url} '{converted_params}'", params=log_params, tag=log_tag)
+    ilogger.info('bitrix_request', f"{t}\n{log_params}, parameter_count={len(params)}, webhook={bool(webhook)}", params=log_params, tag=log_tag)
 
     try:
-        ilogger.info('bitrix_response', f"{t}\n{response.text}", params=log_params, tag=log_tag)
+        ilogger.info('bitrix_response', f"{t}\n{log_params}, {response_log_metadata(response)}", params=log_params, tag=log_tag)
     except Exception as e:
-        ilogger.error('bitrix_response', f"{t}\nException: {repr(e)}", params=log_params, tag=log_tag)
+        ilogger.error(f'bitrix_response_{type(e).__name__}', f"{t}\n{log_params}, error_type={type(e).__name__}", exc_info=False, params=log_params, tag=log_tag)
 
     return response
 
 
+@sensitive_variables(
+    'domain', 'api_method', 'auth_token', 'web_hook_auth', 'params',
+    'payload', 'hook_key', 'url', 'message', 'json_response',
+)
 def api_call_v3(
     domain: str,
     api_method: str,
@@ -326,7 +324,7 @@ def api_call_v3(
     """
 
     log_tag = 'integration_utils.bitrix24.functions.api_call.api_call_v3'
-    log_params = {'portal_domain': domain}
+    log_params = log_context(domain, api_method)
 
     if not isinstance(domain, str) or not domain:
         raise ValueError("must provide domain as a non-empty string")
@@ -366,30 +364,30 @@ def api_call_v3(
             verify=getattr(settings, 'B24API_IGNORE_SSL_VERIFICATION', True),
         )
     except requests.ConnectionError as e:
-        raise BitrixConnectionError(requests_connection_error=e) from e
+        raise BitrixConnectionError(requests_connection_error=e) from None
     except requests.Timeout as e:
-        raise BitrixTimeout(requests_timeout=e, timeout=timeout) from e
+        raise BitrixTimeout(requests_timeout=e, timeout=timeout) from None
     except requests.RequestException as e:
-        raise BitrixRequestException(requests_exception=e) from e
+        raise BitrixRequestException(requests_exception=e) from None
 
     status_code = response.status_code
     message = response.text
 
     try:
         json_response = response.json()
-    except JSONDecodeError as e:
-        raise BitrixApiServerError(has_resp='deprecated', json_response=None, status_code=status_code, message=message) from e
+    except JSONDecodeError:
+        raise BitrixApiServerError(has_resp='deprecated', json_response=None, status_code=status_code, message=message) from None
 
     if json_response.get('error'):
         raise BitrixApiError(has_resp='deprecated', json_response=json_response, status_code=status_code, message=message)
 
     t = time.time()
 
-    ilogger.info('bitrix_request', f"{t}\n{url=}, {params=}", params=log_params, tag=log_tag)
+    ilogger.info('bitrix_request', f"{t}\n{log_params}, parameter_count={len(payload)}, webhook={bool(web_hook_auth)}", params=log_params, tag=log_tag)
 
     try:
-        ilogger.info('bitrix_response', f"{t}\n{response.text=}", params=log_params, tag=log_tag)
+        ilogger.info('bitrix_response', f"{t}\n{log_params}, {response_log_metadata(response)}", params=log_params, tag=log_tag)
     except Exception as e:
-        ilogger.error('bitrix_response', f"{t}\n{repr(e)}", params=log_params, tag=log_tag)
+        ilogger.error(f'bitrix_response_{type(e).__name__}', f"{t}\n{log_params}, error_type={type(e).__name__}", exc_info=False, params=log_params, tag=log_tag)
 
     return json_response

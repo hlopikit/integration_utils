@@ -10,6 +10,7 @@ from django.conf import settings
 from django.db import models
 
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 
 from integration_utils.bitrix24.exceptions import BitrixApiError, ExpiredToken, BaseConnectionError, BaseTimeout, BitrixApiException, \
     BitrixOauthRefreshConnectionError, BitrixOauthRefreshTimeout, BitrixOauthRefreshRequestException, BitrixConnectionError, BitrixTimeout
@@ -17,6 +18,7 @@ from integration_utils.bitrix24.bitrix_token import BaseBitrixToken
 from integration_utils.iu_retry_manager.retry_decorator import retry_decorator
 from integration_utils.retry_utils import RetryDecorator
 from settings import ilogger
+from integration_utils.bitrix24.functions.log_metadata import error_details, response_log_metadata
 
 if typing.TYPE_CHECKING:
     from integration_utils.bitrix24.models import BitrixUser
@@ -81,7 +83,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
         (USER_CANT_BE_AUTHORIZED_IN_CONTEXT, 'Пользователь удалён или не подтверждён (USER_CANT_BE_AUTHORIZED_IN_CONTEXT)'),
     )
 
-    AUTH_COOKIE_MAX_AGE = None   # as long as the client’s browser session
+    AUTH_COOKIE_MAX_AGE = None   # До завершения сеанса браузера пользователя.
     # можно переопределить домен для REST методов для кластеров
     rest_domain = getattr(settings, 'REST_DOMAIN', None)
     domain = rest_domain or settings.APP_SETTINGS.portal_domain
@@ -249,6 +251,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
 
         return result_token
 
+    @sensitive_variables('self', 'params', 'url', 'response_json')
     def refresh(self, timeout=60, check_api_call=True):
         """
         Если успешно обновился токен, то возвращаем True.
@@ -280,13 +283,13 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
         try:
             response = requests.get(url, timeout=timeout)
         except requests.ConnectionError as e:
-            raise BitrixOauthRefreshConnectionError(requests_connection_error=e) from e
+            raise BitrixOauthRefreshConnectionError(requests_connection_error=e) from None
         except requests.Timeout as e:
-            raise BitrixOauthRefreshTimeout(requests_timeout=e, timeout=timeout) from e
+            raise BitrixOauthRefreshTimeout(requests_timeout=e, timeout=timeout) from None
         except requests.RequestException as e:
-            raise BitrixOauthRefreshRequestException(requests_exception=e) from e
+            raise BitrixOauthRefreshRequestException(requests_exception=e) from None
 
-        log_message = f"self={self}, url={url}, response.text={response.text}"
+        log_message = f"token_id={self.pk}, {response_log_metadata(response)}"
 
         if response.status_code >= 500:
             ilogger.warning('refresh_token_error_gte500', log_message, tag=log_tag)
@@ -308,7 +311,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
         error = response_json.get('error')
 
         if error:
-            ilogger.warning(f'refresh_token_error_{error}', log_message, tag=log_tag)
+            ilogger.warning('refresh_token_error', f'{log_message}, {error_details(response_json)}', tag=log_tag)
             if error == 'wrong_client':
                 self.refresh_error = self.WRONG_CLIENT
             elif error == 'expired_token':
@@ -361,7 +364,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
 
             except (BitrixConnectionError, BitrixTimeout) as e:
                 # Считаем, что одиночная проблема с соединением/таймаутом
-                ilogger.debug('refresh_token_profile_bitrix_unavailable', f"({e}): self={self}", exc_info=True, tag=log_tag)
+                ilogger.debug(f'refresh_token_profile_bitrix_unavailable_{type(e).__name__}', f"token_id={self.pk}, error_type={type(e).__name__}", exc_info=False, tag=log_tag)
 
         ilogger.debug('refresh_token', log_message, tag=log_tag)
 
@@ -398,6 +401,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
 
         raise ExpiredToken()
 
+    @sensitive_variables('self', 'params')
     def call_api_method(
             self,
             api_method: str,
@@ -437,6 +441,7 @@ class BitrixUserToken(models.Model, BaseBitrixToken):
             self.refresh_error = refresh_error
             self.save(force_update=True)
 
+    @sensitive_variables('self', 'methods')
     def batch_api_call(
             self,
             methods: typing.Union[list, dict],
