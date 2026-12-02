@@ -9,6 +9,9 @@ from six.moves.http_cookies import CookieError
 _Response = TypeVar('_Response', bound=HttpResponseBase)
 
 
+DEFAULT_AUTH_COOKIE_MAX_AGE = 8 * 60 * 60
+
+
 def set_auth_cookie(response: _Response, user_token_sig: Optional[str] = None, max_age: Optional[int] = None) -> _Response:
     """Устанавливает cookie авторизации приложения Битрикс24 в HTTP-ответе.
 
@@ -20,14 +23,14 @@ def set_auth_cookie(response: _Response, user_token_sig: Optional[str] = None, m
     :param user_token_sig: Подписанный идентификатор токена пользователя.
         Подпись должна быть сформирована вызывающим кодом.
     :param max_age: Срок действия cookie в секундах. Если не передан,
-        используется settings.AUTH_COOKIE_MAX_AGE или 1800 секунд по умолчанию.
+        используется settings.AUTH_COOKIE_MAX_AGE или 8 часов по умолчанию.
         При повторном использовании подписи можно передать оставшийся срок
         её действия, чтобы не продлевать исходную сессию.
     :return: Исходный HTTP-ответ с установленной cookie авторизации.
     """
 
     if max_age is None:
-        max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', 30 * 60)
+        max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', DEFAULT_AUTH_COOKIE_MAX_AGE)
 
     app_name = settings.APP_SETTINGS.app_name
     cookie_template = 'b24app_auth_{}'

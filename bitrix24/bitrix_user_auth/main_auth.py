@@ -18,7 +18,7 @@ from django.views.decorators.csrf import csrf_exempt
 from integration_utils.bitrix24.bitrix_user_auth.authenticate_on_start_application import authenticate_on_start_application
 from integration_utils.bitrix24.bitrix_user_auth.get_bitrix_user_token_from_cookie import get_bitrix_user_token_from_cookie, EmptyCookie
 from integration_utils.bitrix24.bitrix_user_auth.get_bitrix_user_token_from_header import get_bitrix_user_token_from_header, InvalidHeader
-from integration_utils.bitrix24.bitrix_user_auth.set_cookie import set_auth_cookie
+from integration_utils.bitrix24.bitrix_user_auth.set_cookie import DEFAULT_AUTH_COOKIE_MAX_AGE, set_auth_cookie
 from integration_utils.bitrix24.exceptions import BitrixApiError, BitrixApiException
 from integration_utils.bitrix24.types import AuthRequest
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 
 _SAFE_REDIRECT_METHODS: Set[str] = {'GET', 'HEAD'}
+_DEFAULT_START_AUTH_MAX_AGE = 30 * 60
 _View = Callable[..., HttpResponseBase]
 
 
@@ -136,11 +137,11 @@ def main_auth(
     :param on_cookies: Использовать подписанный идентификатор токена из cookie.
     :param on_header: Использовать подписанный идентификатор токена из HTTP-заголовка.
     :param set_cookie: Установить cookie после успешного выполнения представления.
-        В комбинированном режиме при повторном использовании подписи сохраняется
-        её исходный срок действия; в остальных случаях создаётся новая подпись.
-    :param cookie_max_age: Срок действия cookie и максимальный возраст подписи
-        при авторизации по cookie или в комбинированном режиме, в секундах.
-        По умолчанию используется settings.AUTH_COOKIE_MAX_AGE или 1800 секунд.
+        При повторном использовании подписи сохраняется её исходный срок действия.
+    :param cookie_max_age: Срок хранения cookie и максимальный возраст её подписи
+        в секундах. По умолчанию используется settings.AUTH_COOKIE_MAX_AGE или 8 часов.
+        При on_start и on_cookies порог полной проверки задаёт
+        settings.AUTH_START_COOKIE_MAX_AGE (по умолчанию 30 минут).
     :return: Декоратор Django-представления.
     :raises ValueError: Если одновременно включены on_cookies и on_header.
     """
@@ -149,8 +150,14 @@ def main_auth(
         raise ValueError("main_auth: on_cookies и on_header нельзя включать одновременно")
 
     # Явно переданный срок имеет приоритет над настройкой проекта и значением по умолчанию.
+    header_max_age = cookie_max_age
     if cookie_max_age is None:
-        cookie_max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', 30 * 60)
+        cookie_max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', DEFAULT_AUTH_COOKIE_MAX_AGE)
+        header_max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE)
+    if on_start and on_cookies:
+        start_max_age = min(cookie_max_age, getattr(settings, 'AUTH_START_COOKIE_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE))
+    else:
+        start_max_age = header_max_age
 
     def error_response(
             request: HttpRequest,
@@ -207,11 +214,13 @@ def main_auth(
             :return: Ответ представления либо ответ с ошибкой авторизации.
             """
 
-            # Сохраняем исходную подпись только при успешной локальной авторизации
-            # в комбинированном режиме, чтобы впоследствии не продлить её срок жизни.
+            # Сохраняем исходную подпись при входе по cookie или по заголовку в комбинированном режиме.
             saved_signature: Optional[str] = None
+            cookie_signature: Optional[str] = None
 
             try:
+                if on_cookies and (on_start or set_cookie):
+                    cookie_signature = request.COOKIES.get(f'b24app_auth_{settings.APP_SETTINGS.app_name}')
                 # Комбинированный режим: сначала используем выбранный локальный источник
                 # авторизации. Новый AUTH_ID не требует REST-проверки, пока подпись действительна.
                 if on_start and (on_cookies or on_header):
@@ -219,11 +228,10 @@ def main_auth(
                         signature = request.headers.get('X-Bitrix-Signed-Token')
                         load_token = get_bitrix_user_token_from_header
                     else:
-                        cookie_name = f'b24app_auth_{settings.APP_SETTINGS.app_name}'
-                        signature = request.COOKIES.get(cookie_name)
+                        signature = cookie_signature
                         load_token = get_bitrix_user_token_from_cookie
 
-                    if _try_recent_signature(request, signature, load_token, cookie_max_age):
+                    if _try_recent_signature(request, signature, load_token, start_max_age):
                         saved_signature = signature
                     else:
                         # Нет действительной подписи — выполняем полноценную OAuth-авторизацию
@@ -239,6 +247,7 @@ def main_auth(
                             get_bitrix_user_token_from_cookie(request, max_age=cookie_max_age)
                         except (BadSignature, EmptyCookie, ObjectDoesNotExist, ValueError):
                             return _cookie_auth_error_response(request)
+                        saved_signature = cookie_signature
 
                 # В режиме только on_header сохраняется проверка подписи без max_age.
                 # В комбинированном режиме заголовок уже проверен выше либо выполнен OAuth-вход.
@@ -273,14 +282,11 @@ def main_auth(
                     # TimestampSigner хранит время создания подписи в формате base62:
                     # значение:время:подпись. Восстанавливаем исходное время и вычисляем
                     # остаток срока действия, а не выдаём новую подпись на полный период.
-                    # Минимум в одну секунду учитывает округление и время работы представления;
-                    # серверная проверка возраста исходной подписи при этом не изменяется.
                     signed_at = b62_decode(saved_signature.rsplit(':', 2)[1])
-                    seconds_left = max(1, int(cookie_max_age - (time.time() - signed_at)))
+                    seconds_left = max(0, int(cookie_max_age - (time.time() - signed_at)))
                     response = set_auth_cookie(response, saved_signature, max_age=seconds_left)
                 else:
-                    # После OAuth-входа или в одиночном режиме выдаём новую подпись
-                    # с полным сроком действия cookie.
+                    # При отсутствии сохранённой подписи выдаём новую на полный срок cookie.
                     response = set_auth_cookie(response, request.bitrix_user_token.signed_pk(), max_age=cookie_max_age)
 
             return response

@@ -2,6 +2,7 @@ from typing import Optional
 
 from django.conf import settings
 
+from integration_utils.bitrix24.bitrix_user_auth.set_cookie import DEFAULT_AUTH_COOKIE_MAX_AGE
 from integration_utils.bitrix24.models import BitrixUserToken
 from integration_utils.bitrix24.types import AuthRequest
 
@@ -20,7 +21,7 @@ def get_bitrix_user_token_from_cookie(request: AuthRequest, max_age: Optional[in
 
     :param request: HTTP-запрос с cookie авторизации приложения.
     :param max_age: Максимальный возраст подписи в секундах. Если не задан,
-        используется settings.AUTH_COOKIE_MAX_AGE (по умолчанию 30 минут).
+        используется settings.AUTH_COOKIE_MAX_AGE (по умолчанию 8 часов).
     :return: Найденный токен пользователя Битрикс24.
     :raises EmptyCookie: Если cookie отсутствует или содержит пустое значение.
     :raises BadSignature: Если подпись недействительна или срок её действия истёк.
@@ -28,7 +29,7 @@ def get_bitrix_user_token_from_cookie(request: AuthRequest, max_age: Optional[in
     """
 
     if max_age is None:
-        max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', 30 * 60)
+        max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', DEFAULT_AUTH_COOKIE_MAX_AGE)
 
     # Имя cookie зависит от приложения, чтобы не смешивать их авторизацию.
     auth_cookie = f'b24app_auth_{settings.APP_SETTINGS.app_name}'
