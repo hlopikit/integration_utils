@@ -435,8 +435,8 @@ class BaseBitrixRobotObject:
     def get_error_result(exc: Exception) -> dict:
         """Преобразовать исключение в стандартный результат робота."""
         if hasattr(exc, 'message'):
-            return dict(error=exc.message)
-        return dict(error=str(exc))
+            return dict(ok=False, error=exc.message)
+        return dict(ok=False, error=str(exc))
 
 
 class BaseBitrixRobotModel(BaseBitrixRobotObject, models.Model):
