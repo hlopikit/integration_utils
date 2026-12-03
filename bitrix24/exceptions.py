@@ -48,7 +48,7 @@ class BitrixApiException(Exception):
     Ошибка при работе с API Битрикс.
     """
     def __init__(self, *args: object):
-        super().__init__(args)
+        super().__init__(*args)
         self._log_record_id = None
 
     @property
