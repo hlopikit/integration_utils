@@ -274,9 +274,11 @@ def api_call(domain, api_method, auth_token, params=None, webhook=False, timeout
         try:
             data = response.json()
         except JSONDecodeError:
-            ilogger.warning(
+            log_record = ilogger.warning(
                 'response_json_decode_error', f"{log_params}, {response_log_metadata(response)}", params=log_params, tag=log_tag,
             )
+            # Ответ возвращается вызывающему коду, который создаёт исключение API.
+            response.bitrix_error_log_record_id = getattr(log_record, 'id', None)
         except Exception as e:
             ilogger.error(f'response_json_exception_{type(e).__name__}', f"{log_params}, error_type={type(e).__name__}", exc_info=False, params=log_params, tag=log_tag)
         else:
