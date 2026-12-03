@@ -1,6 +1,7 @@
 import time
 import urllib
 from collections import OrderedDict
+from inspect import signature
 from typing import TYPE_CHECKING, Union, Optional, List, Sequence, Tuple, Any, Iterable, Dict
 
 import six
@@ -14,7 +15,10 @@ from .api_call import (
     RawStringParam,
     DEFAULT_TIMEOUT,
 )
-from ..exceptions import JsonDecodeBatchFailed, BatchApiCallError, ExpiredToken
+from ..exceptions import (
+    JsonDecodeBatchFailed, BatchApiCallError, ExpiredToken, BitrixTokenRefreshError,
+    BitrixOauthRefreshConnectionError, BitrixOauthRefreshTimeout, BitrixOauthRefreshRequestException,
+)
 
 if TYPE_CHECKING:
     from ..models import BitrixUserToken
@@ -356,25 +360,47 @@ def batch_api_call(
                 ilogger.error(f'method_operating_exception_{type(e).__name__}', f"{part_log_params}, error_type={type(e).__name__}", exc_info=False, params=part_log_params, tag=log_tag)
 
         except ValueError:  # response - не json
-            ilogger.warning(f'{log_prefix}json_decode_batch_failed', f"{part_log_params}, {response_log_metadata(response)}", params=part_log_params, tag=log_tag)
+            log_record = ilogger.warning(
+                f'{log_prefix}json_decode_batch_failed', f"{part_log_params}, {response_log_metadata(response)}",
+                params=part_log_params, tag=log_tag,
+            )
 
             # Нет смысла возвращать None, т.к.:
             # - либо вызов проигнорируют и будет ошибка в бизнес-логике
             # - либо будут ожидать словарь и будет TypeError
-            raise JsonDecodeBatchFailed(reason=response) from None
+            error = JsonDecodeBatchFailed(reason=response)
+            error.log_record_id = getattr(log_record, 'id', None)
+            raise error from None
 
         else:  # response - json
             error = data.get('error')
+            refresh_log_record_id = None
             if error == 'expired_token' and bitrix_user_token:
                 if not refresh:
                     raise ExpiredToken(status_code=response.status_code)
 
-                if bitrix_user_token.refresh(timeout=timeout):
+                # Старая модель integration_utils возвращает False и не принимает v.
+                refresh_kwargs = {'timeout': timeout}
+                if 'v' in signature(bitrix_user_token.refresh).parameters:
+                    refresh_kwargs['v'] = 2
+                try:
+                    success = bitrix_user_token.refresh(**refresh_kwargs)
+                except (
+                    BitrixTokenRefreshError,
+                    BitrixOauthRefreshConnectionError,
+                    BitrixOauthRefreshTimeout,
+                    BitrixOauthRefreshRequestException,
+                ) as e:
+                    success = False
+                    refresh_log_record_id = getattr(e, 'log_record_id', None)
+                if success:
                     # Если обновление токена прошло успешно, повторить запрос
                     return batch_api_call(methods, bitrix_user_token, halt=halt, chunk_size=chunk_size, timeout=timeout,
                                            log_prefix=log_prefix, refresh=False)
             if error:
-                raise BatchApiCallError(reason=response)
+                batch_error = BatchApiCallError(reason=response)
+                batch_error.log_record_id = refresh_log_record_id
+                raise batch_error
 
             add_response(part_request_names=[name for name, _ in part],
                          part_resp=data)
