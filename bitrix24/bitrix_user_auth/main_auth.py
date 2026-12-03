@@ -140,8 +140,11 @@ def main_auth(
         При повторном использовании подписи сохраняется её исходный срок действия.
     :param cookie_max_age: Срок хранения cookie и максимальный возраст её подписи
         в секундах. По умолчанию используется settings.AUTH_COOKIE_MAX_AGE или 8 часов.
-        При on_start и on_cookies порог полной проверки задаёт
-        settings.AUTH_START_COOKIE_MAX_AGE (по умолчанию 30 минут).
+        В комбинированных режимах максимальный возраст подписи для пропуска
+        OAuth-авторизации определяется отдельными настройками:
+        settings.AUTH_START_COOKIE_MAX_AGE для cookie и settings.AUTH_START_HEADER_MAX_AGE
+        для заголовка (по умолчанию 30 минут).
+        Для cookie этот возраст не может превышать cookie_max_age.
     :return: Декоратор Django-представления.
     :raises ValueError: Если одновременно включены on_cookies и on_header.
     """
@@ -149,15 +152,19 @@ def main_auth(
     if on_cookies and on_header:
         raise ValueError("main_auth: on_cookies и on_header нельзя включать одновременно")
 
-    # Явно переданный срок имеет приоритет над настройкой проекта и значением по умолчанию.
-    header_max_age = cookie_max_age
+    # Определяем общий срок действия cookie: аргумент декоратора имеет приоритет.
     if cookie_max_age is None:
         cookie_max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', DEFAULT_AUTH_COOKIE_MAX_AGE)
-        header_max_age = getattr(settings, 'AUTH_COOKIE_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE)
+
+    # Порог повторной OAuth-авторизации задаётся отдельно для cookie и заголовка.
+    # Для cookie он не может превышать её общий срок действия.
     if on_start and on_cookies:
-        start_max_age = min(cookie_max_age, getattr(settings, 'AUTH_START_COOKIE_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE))
+        start_max_age = min(
+            cookie_max_age,
+            getattr(settings, 'AUTH_START_COOKIE_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE),
+        )
     else:
-        start_max_age = header_max_age
+        start_max_age = getattr(settings, 'AUTH_START_HEADER_MAX_AGE', _DEFAULT_START_AUTH_MAX_AGE)
 
     def error_response(
             request: HttpRequest,
