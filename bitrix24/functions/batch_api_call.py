@@ -1,7 +1,6 @@
 import time
 import urllib
 from collections import OrderedDict
-from inspect import signature
 from typing import TYPE_CHECKING, Union, Optional, List, Sequence, Tuple, Any, Iterable, Dict
 
 import six
@@ -15,10 +14,7 @@ from .api_call import (
     RawStringParam,
     DEFAULT_TIMEOUT,
 )
-from ..exceptions import (
-    JsonDecodeBatchFailed, BatchApiCallError, ExpiredToken, BitrixTokenRefreshError,
-    BitrixOauthRefreshConnectionError, BitrixOauthRefreshTimeout, BitrixOauthRefreshRequestException,
-)
+from ..exceptions import JsonDecodeBatchFailed, BatchApiCallError, ExpiredToken
 
 if TYPE_CHECKING:
     from ..models import BitrixUserToken
@@ -374,33 +370,16 @@ def batch_api_call(
 
         else:  # response - json
             error = data.get('error')
-            refresh_log_record_id = None
             if error == 'expired_token' and bitrix_user_token:
                 if not refresh:
                     raise ExpiredToken(status_code=response.status_code)
 
-                # Старая модель integration_utils возвращает False и не принимает v.
-                refresh_kwargs = {'timeout': timeout}
-                if 'v' in signature(bitrix_user_token.refresh).parameters:
-                    refresh_kwargs['v'] = 2
-                try:
-                    success = bitrix_user_token.refresh(**refresh_kwargs)
-                except (
-                    BitrixTokenRefreshError,
-                    BitrixOauthRefreshConnectionError,
-                    BitrixOauthRefreshTimeout,
-                    BitrixOauthRefreshRequestException,
-                ) as e:
-                    success = False
-                    refresh_log_record_id = getattr(e, 'log_record_id', None)
-                if success:
+                if bitrix_user_token.refresh(timeout=timeout):
                     # Если обновление токена прошло успешно, повторить запрос
                     return batch_api_call(methods, bitrix_user_token, halt=halt, chunk_size=chunk_size, timeout=timeout,
                                            log_prefix=log_prefix, refresh=False)
             if error:
-                batch_error = BatchApiCallError(reason=response)
-                batch_error.log_record_id = refresh_log_record_id
-                raise batch_error
+                raise BatchApiCallError(reason=response)
 
             add_response(part_request_names=[name for name, _ in part],
                          part_resp=data)
