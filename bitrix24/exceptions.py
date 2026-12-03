@@ -47,6 +47,10 @@ class BitrixApiException(Exception):
     """
     Ошибка при работе с API Битрикс.
     """
+    def __init__(self, *args: object):
+        super().__init__(args)
+        self._log_record_id = None
+
     @property
     def friendly_error(self):
         """
@@ -56,6 +60,9 @@ class BitrixApiException(Exception):
 
     @property
     def is_not_logic_error(self):
+        """
+        Является ли эта ошибка нелогической (за нелогические мы обычно не ответственны).
+        """
         return False
 
     @property
