@@ -244,7 +244,7 @@ class TelegramLogger(BaseLogger):
                     params_text = '<unprintable params>'
 
             sections.append((
-                'Extra fields',
+                'Params',
                 params_text,
                 '<pre><code class="language-json">',
                 '</code></pre>',
