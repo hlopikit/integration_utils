@@ -223,14 +223,6 @@ class TelegramLogger(BaseLogger):
         if tag:
             sections.insert(2, ('Tag', tag, '<code>', '</code>'))
 
-        if exception:
-            sections.append((
-                'Exception',
-                exception,
-                '<pre><code class="language-python">',
-                '</code></pre>',
-            ))
-
         if params is not None:
             # При сбое сериализации сохраняем основное сообщение и доступный текст параметров.
             try:
@@ -250,8 +242,16 @@ class TelegramLogger(BaseLogger):
                 '</code></pre>',
             ))
 
+        if exception:
+            sections.append((
+                'Exception',
+                exception,
+                '<pre><code class="language-python">',
+                '</code></pre>',
+            ))
+
         if level in (logging.ERROR, logging.CRITICAL) and self.usernames:
-            sections.insert(1, ('', ' '.join(self.usernames), '', ''))
+            sections.insert(0, ('', ' '.join(self.usernames), '', ''))
 
         messages = []
         current = ''
