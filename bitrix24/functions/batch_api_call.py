@@ -356,12 +356,17 @@ def batch_api_call(
                 ilogger.error(f'method_operating_exception_{type(e).__name__}', f"{part_log_params}, error_type={type(e).__name__}", exc_info=False, params=part_log_params, tag=log_tag)
 
         except ValueError:  # response - не json
-            ilogger.warning(f'{log_prefix}json_decode_batch_failed', f"{part_log_params}, {response_log_metadata(response)}", params=part_log_params, tag=log_tag)
+            log_record = ilogger.warning(
+                f'{log_prefix}json_decode_batch_failed', f"{part_log_params}, {response_log_metadata(response)}",
+                params=part_log_params, tag=log_tag,
+            )
 
             # Нет смысла возвращать None, т.к.:
             # - либо вызов проигнорируют и будет ошибка в бизнес-логике
             # - либо будут ожидать словарь и будет TypeError
-            raise JsonDecodeBatchFailed(reason=response) from None
+            error = JsonDecodeBatchFailed(reason=response)
+            error.log_record_id = getattr(log_record, 'id', None)
+            raise error from None
 
         else:  # response - json
             error = data.get('error')
