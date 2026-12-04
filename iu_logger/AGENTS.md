@@ -2,54 +2,70 @@
 
 ## Подключение
 
-Определи настройки логгера в `settings.py` или `local_settings.py` проекта.
-Если используется `local_settings.py`, его настройки должны быть доступны
-через `django.conf.settings`.
+В `settings.py` задай логгер по умолчанию до `check_settings(locals())`:
 
-Пример настроек:
+```python
+from integration_utils.iu_logger.classes import MuteLogger
+from its_utils.base_django_settings import check_settings
+
+# Остальные настройки проекта.
+logger = MuteLogger()
+
+check_settings(locals())
+```
+
+В `local_settings.py` переопредели `logger` готовым экземпляром
+`TelegramLogger` или другого наследника `BaseLogger`. Параметры выбранного
+логгера, в том числе секретные, задавай в этом же приватном файле.
+
+Пример `local_settings.py`:
 
 ```python
 import logging
+
+from integration_utils.iu_logger.classes import TelegramLogger
 
 TELEGRAM_LOG_BOT_TOKEN = '<токен бота>'
 TELEGRAM_LOG_CHAT_ID = -1001234567890
 TELEGRAM_LOG_USERNAMES = ['alice', '@bob']
 TELEGRAM_LOG_LEVEL = logging.WARNING
 TELEGRAM_LOG_TOPICS = {logging.ERROR: 123, logging.CRITICAL: 123}
-TELEGRAM_LOG_NAME = None
 TELEGRAM_LOG_TIMEOUT = (3.5, 10)
 TELEGRAM_API_BASE_URL = 'https://tgpr1.it-solution.ru/tapi/bot'
 TELEGRAM_LOG_MAX_QUEUE_SIZE = 100
+
+logger = TelegramLogger(
+    token=TELEGRAM_LOG_BOT_TOKEN,
+    chat_id=TELEGRAM_LOG_CHAT_ID,
+    usernames=TELEGRAM_LOG_USERNAMES,
+    level=TELEGRAM_LOG_LEVEL,
+    topics=TELEGRAM_LOG_TOPICS,
+    timeout=TELEGRAM_LOG_TIMEOUT,
+    telegram_api_base_url=TELEGRAM_API_BASE_URL,
+    max_queue_size=TELEGRAM_LOG_MAX_QUEUE_SIZE,
+)
 ```
 
 Укажи реальные токен, ID чата, usernames и ID тем. Если темы не нужны,
 передай пустой словарь. Бот должен иметь право писать в выбранный чат и темы.
-Не сохраняй реальные токены в Git.
+Не сохраняй реальные токены и `local_settings.py` с секретами в Git.
 
-Создай один экземпляр логгера на процесс приложения в отдельном модуле
-проекта, например `project_logger.py`, и переиспользуй его. Не создавай
-новый экземпляр при каждом вызове логирования.
+`check_settings(locals())` переносит локальные настройки вместе с готовым
+`logger` в `settings.py`; затем применяет `private_settings.py`, который
+тоже может переопределить этот экземпляр. После вызова не присваивай
+`logger` заново. Если локального переопределения нет, останется `MuteLogger`.
+Создание `TelegramLogger` не запускает отправку: поток и бот создаются
+при первом принятом сообщении.
+
+В прикладном коде импортируй готовый экземпляр:
 
 ```python
-from django.conf import settings
-
-from integration_utils.iu_logger.classes import TelegramLogger
-
-iloger = TelegramLogger(
-    token=settings.TELEGRAM_LOG_BOT_TOKEN,
-    chat_id=settings.TELEGRAM_LOG_CHAT_ID,
-    usernames=settings.TELEGRAM_LOG_USERNAMES,
-    level=settings.TELEGRAM_LOG_LEVEL,
-    topics=settings.TELEGRAM_LOG_TOPICS,
-    name=settings.TELEGRAM_LOG_NAME,
-    timeout=settings.TELEGRAM_LOG_TIMEOUT,
-    telegram_api_base_url=settings.TELEGRAM_API_BASE_URL,
-    max_queue_size=settings.TELEGRAM_LOG_MAX_QUEUE_SIZE,
-)
+from settings import logger
 ```
 
-В остальных модулях импортируй готовый экземпляр `iloger` из модуля,
-в котором он создан.
+Переиспользуй его, не создавай новый логгер при каждом вызове логирования.
+Имя `ilogger` относится к отдельному `ItsLogger`, который назначается
+внутри `check_settings()`. Для описанной схемы используй имя `logger`.
 
 ## Настройки
 
@@ -77,12 +93,12 @@ iloger = TelegramLogger(
 ## Методы логирования
 
 ```python
-iloger.debug(log_type, message=None, tag=None, params=None)
-iloger.info(log_type, message=None, tag=None, params=None)
-iloger.warning(log_type, message=None, tag=None, params=None)
-iloger.error(log_type, message=None, tag=None, params=None)
-iloger.critical(log_type, message=None, tag=None, params=None)
-iloger.log(log_level, log_type, message=None, tag=None, params=None)
+logger.debug(log_type, message=None, tag=None, params=None)
+logger.info(log_type, message=None, tag=None, params=None)
+logger.warning(log_type, message=None, tag=None, params=None)
+logger.error(log_type, message=None, tag=None, params=None)
+logger.critical(log_type, message=None, tag=None, params=None)
+logger.log(log_level, log_type, message=None, tag=None, params=None)
 ```
 
 `log_type` — обязательное стабильное имя события без ID и других переменных.
@@ -107,12 +123,12 @@ iloger.log(log_level, log_type, message=None, tag=None, params=None)
 небольшой словарь с нужными для разбора ID и статусами.
 
 ```python
-from project_logger import iloger
+from settings import logger
 
 try:
     save_record(record_id)
 except ValueError:
-    iloger.error(
+    logger.error(
         'record_save_failed',
         'Не удалось сохранить запись',
         tag='records.save_record',
@@ -148,11 +164,11 @@ except ValueError:
 
 Отправка идёт в фоне, в отдельном потоке. В обработчиках запросов достаточно
 вызвать метод логирования. В конце скрипта или при штатной остановке
-приложения вызови `iloger.shutdown()`, чтобы прекратить приём новых записей
+приложения вызови `logger.shutdown()`, чтобы прекратить приём новых записей
 и дождаться очереди.
 
-`iloger.flush()` ждёт опустошения очереди и оставляет логгер доступным для
-новых записей. `iloger.shutdown(wait=False)` отменяет задачи, которые ещё
+`logger.flush()` ждёт опустошения очереди и оставляет логгер доступным для
+новых записей. `logger.shutdown(wait=False)` отменяет задачи, которые ещё
 в очереди. Уже начатая отправка продолжится.
 
 После вызова `shutdown()` логгер больше не принимает новые записи.
