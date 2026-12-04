@@ -221,7 +221,7 @@ class TelegramLogger(BaseLogger):
         ]
 
         if tag:
-            sections.insert(2, ('Tag', tag, '<code>', '</code>'))
+            sections.insert(1, ('Tag', tag, '<code>', '</code>'))
 
         if params is not None:
             # При сбое сериализации сохраняем основное сообщение и доступный текст параметров.
