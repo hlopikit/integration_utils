@@ -258,7 +258,8 @@ class TelegramLogger(BaseLogger):
         current_size = 0
 
         for label, text, opening, closing in sections:
-            text = str(text)
+            # Суррогаты из surrogateescape экранируем, чтобы сохранить отправляемую запись.
+            text = str(text).encode('utf-8', errors='backslashreplace').decode('utf-8')
 
             for start in range(0, len(text), 1800):
                 chunk = text[start:start + 1800]
