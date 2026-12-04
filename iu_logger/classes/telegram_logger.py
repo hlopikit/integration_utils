@@ -91,28 +91,28 @@ class TelegramLogger:
         self._closed = False
         self._lock = Condition()
 
-    def debug(self, message: str, context: Optional[Dict[str, Any]] = None):
-        return self.log(logging.DEBUG, message, context)
+    def debug(self, message: str, params: Optional[Dict[str, Any]] = None):
+        return self.log(logging.DEBUG, message, params)
 
-    def info(self, message: str, context: Optional[Dict[str, Any]] = None):
-        return self.log(logging.INFO, message, context)
+    def info(self, message: str, params: Optional[Dict[str, Any]] = None):
+        return self.log(logging.INFO, message, params)
 
-    def warning(self, message: str, context: Optional[Dict[str, Any]] = None):
-        return self.log(logging.WARNING, message, context)
+    def warning(self, message: str, params: Optional[Dict[str, Any]] = None):
+        return self.log(logging.WARNING, message, params)
 
-    def error(self, message: str, context: Optional[Dict[str, Any]] = None):
-        return self.log(logging.ERROR, message, context)
+    def error(self, message: str, params: Optional[Dict[str, Any]] = None):
+        return self.log(logging.ERROR, message, params)
 
-    def critical(self, message: str, context: Optional[Dict[str, Any]] = None):
-        return self.log(logging.CRITICAL, message, context)
+    def critical(self, message: str, params: Optional[Dict[str, Any]] = None):
+        return self.log(logging.CRITICAL, message, params)
 
-    def log(self, level: int, message: str, context: Optional[Dict[str, Any]] = None):
+    def log(self, level: int, message: str, params: Optional[Dict[str, Any]] = None):
         try:
-            self._log(level, message, context)
+            self._log(level, message, params)
         except Exception as exc:
             self._warn('TelegramLogger failed: ' + type(exc).__name__)
 
-    def _log(self, level: int, message: str, context: Optional[Dict[str, Any]]):
+    def _log(self, level: int, message: str, params: Optional[Dict[str, Any]]):
         if level < self.level:
             return None
 
@@ -140,7 +140,7 @@ class TelegramLogger:
         exception = ''.join(traceback.format_exception(*exc_info)) if exc_info[0] else None
         del exc_info
 
-        messages = self._format(level, message, context, caller, exception)
+        messages = self._format(level, message, params, caller, exception)
 
         with self._lock:
             if self._closed:
@@ -202,7 +202,7 @@ class TelegramLogger:
         self,
         level: int,
         message: str,
-        context: Optional[Dict[str, Any]],
+        params: Optional[Dict[str, Any]],
         caller: Tuple[str, str, str, int],
         exception: Optional[str],
     ) -> List[str]:
@@ -226,19 +226,19 @@ class TelegramLogger:
                 '</code></pre>',
             ))
 
-        if context is not None:
+        if params is not None:
             # json.dumps падает на циклической ссылке. Тогда в лог уходит обычный текст
             try:
-                context_text = json.dumps(context, ensure_ascii=False, indent=2, default=str)
+                params_text = json.dumps(params, ensure_ascii=False, indent=2, default=str)
             except (TypeError, ValueError):
                 try:
-                    context_text = str(context)
+                    params_text = str(params)
                 except Exception:
-                    context_text = '<unprintable context>'
+                    params_text = '<unprintable params>'
 
             sections.append((
                 'Extra fields',
-                context_text,
+                params_text,
                 '<pre><code class="language-json">',
                 '</code></pre>',
             ))

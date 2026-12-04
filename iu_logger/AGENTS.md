@@ -77,26 +77,26 @@ iloger = TelegramLogger(
 ## Методы логирования
 
 ```python
-iloger.debug(message, context=None)
-iloger.info(message, context=None)
-iloger.warning(message, context=None)
-iloger.error(message, context=None)
-iloger.critical(message, context=None)
-iloger.log(level, message, context=None)
+iloger.debug(message, params=None)
+iloger.info(message, params=None)
+iloger.warning(message, params=None)
+iloger.error(message, params=None)
+iloger.critical(message, params=None)
+iloger.log(level, message, params=None)
 ```
 
-`message` — текст сообщения, `context` — необязательный словарь
+`message` — текст сообщения, `params` — необязательный словарь
 с дополнительными данными, `level` — числовой уровень из `logging`.
 Записи ниже установленного минимального уровня пропускаются.
 
 `TelegramLogger` не является стандартным `logging.Logger`. Метода
 `exception()` и аргументов `exc_info`, `extra`, `stack_info`, `stacklevel`
-нет. Для передачи дополнительных данных используй `context`.
+нет. Для передачи дополнительных данных используй `params`.
 
 ## Запись ошибок
 
 Вызови метод нужного уровня, например `warning()` или `error()`.
-В сообщении укажи, какая операция не удалась. В `context` передавай
+В сообщении укажи, какая операция не удалась. В `params` передавай
 небольшой словарь с нужными для разбора ID и статусами.
 
 ```python
@@ -107,7 +107,7 @@ try:
 except ValueError:
     iloger.error(
         'Не удалось сохранить запись',
-        context={'record_id': record_id},
+        params={'record_id': record_id},
     )
     raise
 ```
@@ -118,7 +118,7 @@ except ValueError:
 правилам приложения.
 
 Логгер не выполняет автоматическое маскирование конфиденциальных данных
-в сообщении, `context`, тексте исключения и traceback. Не допускай
+в сообщении, `params`, тексте исключения и traceback. Не допускай
 попадания в чат токенов, паролей и персональных данных, которые не должны
 передаваться в Telegram.
 
