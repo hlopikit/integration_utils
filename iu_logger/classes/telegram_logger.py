@@ -331,8 +331,7 @@ class TelegramLogger(BaseLogger):
         """
         Записать сбой логгера без повторной отправки через Telegram.
         """
-        log_tag = 'telegram_logger.TelegramLogger'
-        diagnostic = f'{log_tag}: {message}'
+        diagnostic = f'TelegramLogger: {message}'
         if error is not None:
             error_traceback = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
             diagnostic = f'{diagnostic}\n{error_traceback}'
