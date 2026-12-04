@@ -22,27 +22,16 @@ check_settings(locals())
 
 ```python
 import logging
-
 from integration_utils.iu_logger.classes import TelegramLogger
-
-TELEGRAM_LOG_BOT_TOKEN = '<токен бота>'
-TELEGRAM_LOG_CHAT_ID = -1001234567890
-TELEGRAM_LOG_USERNAMES = ['alice', '@bob']
-TELEGRAM_LOG_LEVEL = logging.WARNING
-TELEGRAM_LOG_TOPICS = {logging.ERROR: 123, logging.CRITICAL: 123}
-TELEGRAM_LOG_TIMEOUT = (3.5, 10)
-TELEGRAM_API_BASE_URL = 'https://tgpr1.it-solution.ru/tapi/bot'
-TELEGRAM_LOG_MAX_QUEUE_SIZE = 100
-
 logger = TelegramLogger(
-    token=TELEGRAM_LOG_BOT_TOKEN,
-    chat_id=TELEGRAM_LOG_CHAT_ID,
-    usernames=TELEGRAM_LOG_USERNAMES,
-    level=TELEGRAM_LOG_LEVEL,
-    topics=TELEGRAM_LOG_TOPICS,
-    timeout=TELEGRAM_LOG_TIMEOUT,
-    telegram_api_base_url=TELEGRAM_API_BASE_URL,
-    max_queue_size=TELEGRAM_LOG_MAX_QUEUE_SIZE,
+    token='<токен бота>',
+    chat_id=-1001234567890,
+    usernames=['alice', '@bob'],
+    level=logging.DEBUG,
+    topics={logging.ERROR: 123, logging.WARNING: 234},
+    timeout=(3.5, 10),
+    telegram_api_base_url='https://tgpr1.it-solution.ru/tapi/bot',
+    max_queue_size=100,
 )
 ```
 
@@ -149,7 +138,7 @@ except ValueError:
 
 ## Обработка ошибок логгера
 
-Исключения при форматировании, постановке задачи в очередь и отправке
+Исключения при форматировании или постановке задачи в очередь и отправке
 сообщений перехватываются логгером. Диагностическая информация выводится
 через `RuntimeWarning` с текстом исключения и traceback; токен текущего бота
 маскируется. Если вывод предупреждения вызывает исключение, исходная ошибка
