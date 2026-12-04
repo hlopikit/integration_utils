@@ -63,8 +63,8 @@ iloger = TelegramLogger(
 - `topics` — словарь, где ключом служит числовой уровень из `logging`,
   а значением — ID темы. Для уровня без ID, с `None` или `0` сообщение
   отправляется в указанный чат без выбора темы.
-- `name` — подпись логгера. Если её не задать, используется имя вызывающего
-  модуля.
+- `name` — сохранён для совместимости. В сообщении поле `Type` содержит
+  переданный при вызове `log_type`; отдельного поля `Logger` нет.
 - `timeout` — таймауты соединения и чтения в секундах. По умолчанию
   `(3.5, 10)`. Одно число задаёт оба таймаута.
 - `telegram_api_base_url` — базовый адрес Bot API без токена и завершающего
@@ -77,19 +77,26 @@ iloger = TelegramLogger(
 ## Методы логирования
 
 ```python
-iloger.debug(message, params=None)
-iloger.info(message, params=None)
-iloger.warning(message, params=None)
-iloger.error(message, params=None)
-iloger.critical(message, params=None)
-iloger.log(level, message, params=None)
+iloger.debug(log_type, message=None, tag=None, params=None)
+iloger.info(log_type, message=None, tag=None, params=None)
+iloger.warning(log_type, message=None, tag=None, params=None)
+iloger.error(log_type, message=None, tag=None, params=None)
+iloger.critical(log_type, message=None, tag=None, params=None)
+iloger.log(log_level, log_type, message=None, tag=None, params=None)
 ```
 
-`message` — текст сообщения, `params` — необязательный словарь
-с дополнительными данными, `level` — числовой уровень из `logging`.
+`log_type` — обязательное стабильное имя события без ID и других переменных.
+`message` — необязательный текст сообщения, `tag` — путь до функции или другой
+источник события, `params` — словарь с дополнительными данными,
+`log_level` — числовой уровень из `logging`.
+Тип события выводится в поле `Type`, переданный тег — в поле `Tag`.
+Названия коротких полей и их значения размещаются на одной строке,
+поля разделяются одним переносом строки. JSON в `params` выводится без
+отступов; traceback и блок параметров сохраняют отдельные блоки кода.
 Записи ниже установленного минимального уровня пропускаются.
 
-`TelegramLogger` не является стандартным `logging.Logger`. Метода
+`TelegramLogger` наследует методы уровней от `BaseLogger`, но не является
+стандартным `logging.Logger`. Метода
 `exception()` и аргументов `exc_info`, `extra`, `stack_info`, `stacklevel`
 нет. Для передачи дополнительных данных используй `params`.
 
@@ -106,7 +113,9 @@ try:
     save_record(record_id)
 except ValueError:
     iloger.error(
+        'record_save_failed',
         'Не удалось сохранить запись',
+        tag='records.save_record',
         params={'record_id': record_id},
     )
     raise
@@ -126,7 +135,12 @@ except ValueError:
 
 Исключения при форматировании, постановке задачи в очередь и отправке
 сообщений перехватываются логгером. Диагностическая информация выводится
-через `RuntimeWarning`. Автоматические повторные попытки отправки не
+через `RuntimeWarning` с текстом исключения и traceback; токен текущего бота
+маскируется. Если вывод предупреждения вызывает исключение, исходная ошибка
+и ошибка вывода записываются в stderr. При сбое сериализации `params`
+основное сообщение сохраняется, а параметры передаются текстом или заменяются
+заглушкой. Telegram-зависимости загружаются только при первой отправке.
+Автоматические повторные попытки отправки не
 предусмотрены. Если отправка одной части длинного сообщения завершилась
 ошибкой, логгер продолжает отправлять оставшиеся части.
 

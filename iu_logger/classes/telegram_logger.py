@@ -2,6 +2,7 @@ import inspect
 import json
 import logging
 import math
+import os
 import sys
 import traceback
 import warnings
@@ -11,22 +12,22 @@ from html import escape
 from threading import Condition
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
-from integration_utils.vendors.telegram import Bot
-from integration_utils.vendors.telegram.utils.request import Request
+from integration_utils.iu_logger.classes.base_logger import BaseLogger
 
 
-class TelegramLogger:
-    """Отправляет лог в Telegram-чат в фоне.
+class TelegramLogger(BaseLogger):
+    """
+    Отправляет лог в Telegram-чат в фоне.
 
     token — токен бота.
     chat_id — чат или канал.
     usernames — кого упомянуть в error и critical. Итерируемый набор строк, @ можно не писать.
     topics — необязательно, словарь {уровень logging: id топика}.
-    level — минимальный уровень, по умолчанию DEBUG.
-    timeout — (таймаут соединения, таймаут чтения), секунды: (3.5, 10). Одно число задаёт одинаковый таймаут для соединения и чтения.
-    name — подпись в тексте. Если пусто, подставится модуль вызывающего кода.
+    level — минимальный уровень логирования.
+    timeout — таймауты соединения и чтения в секундах. Одно число задаёт оба таймаута.
+    name — сохранён для совместимости; тип события в сообщении задаётся log_type.
     telegram_api_base_url — адрес Bot API. По умолчанию https://api.telegram.org/bot.
-    max_queue_size — сколько неотправленных сообщений держать. Дальше новые пропускаются.
+    max_queue_size — максимум принятых незавершённых записей. Дальше новые пропускаются.
     """
 
     def __init__(
@@ -57,7 +58,7 @@ class TelegramLogger:
             username = user.strip().lstrip('@').strip()
             if not username:
                 raise ValueError('usernames must contain non-empty strings')
-            normalized_usernames.append('@' + username)
+            normalized_usernames.append(f'@{username}')
 
         if isinstance(timeout, (int, float)):
             timeout = (timeout, timeout)
@@ -86,42 +87,40 @@ class TelegramLogger:
         self.telegram_api_base_url = telegram_api_base_url
         self.max_queue_size = max_queue_size
         self._executor: Optional[ThreadPoolExecutor] = None
-        self._bot: Optional[Bot] = None
+        self._bot = None
         self._pending = 0
         self._closed = False
         self._lock = Condition()
 
-    def debug(self, message: str, params: Optional[Dict[str, Any]] = None):
-        return self.log(logging.DEBUG, message, params)
-
-    def info(self, message: str, params: Optional[Dict[str, Any]] = None):
-        return self.log(logging.INFO, message, params)
-
-    def warning(self, message: str, params: Optional[Dict[str, Any]] = None):
-        return self.log(logging.WARNING, message, params)
-
-    def error(self, message: str, params: Optional[Dict[str, Any]] = None):
-        return self.log(logging.ERROR, message, params)
-
-    def critical(self, message: str, params: Optional[Dict[str, Any]] = None):
-        return self.log(logging.CRITICAL, message, params)
-
-    def log(self, level: int, message: str, params: Optional[Dict[str, Any]] = None):
+    def log(self, log_level: int, log_type: str, message: Optional[str] = None, tag: Optional[str] = None,
+            params: Optional[Dict[str, Any]] = None, *args, **kwargs):
+        """
+        Отправить событие log_type с сообщением и дополнительными параметрами.
+        :param log_level: числовой уровень logging.
+        :param log_type: стабильное имя события без ID и других переменных.
+        :param message: текст сообщения.
+        :param tag: путь до функции или другой источник события.
+        :param params: дополнительные данные для диагностики.
+        :param args: дополнительные позиционные аргументы BaseLogger; не используются.
+        :param kwargs: дополнительные именованные аргументы BaseLogger; не используются.
+        """
         try:
-            self._log(level, message, params)
-        except Exception as exc:
-            self._warn('TelegramLogger failed: ' + type(exc).__name__)
+            self._log(log_level, log_type, message, tag, params)
+        except Exception as e:
+            self._warn('Log processing failed', e)
 
-    def _log(self, level: int, message: str, params: Optional[Dict[str, Any]]):
+    def _log(self, level: int, log_type: str, message: Optional[str], tag: Optional[str],
+             params: Optional[Dict[str, Any]]):
         if level < self.level:
             return None
 
         frame = inspect.currentframe()
 
         try:
-            frame = frame.f_back
+            frame = frame.f_back if frame is not None else None
 
-            while frame and frame.f_code.co_filename == __file__:
+            logger_files = {__file__, inspect.getfile(BaseLogger)}
+            while frame and frame.f_code.co_filename in logger_files:
                 frame = frame.f_back
 
             if frame is None:
@@ -140,7 +139,7 @@ class TelegramLogger:
         exception = ''.join(traceback.format_exception(*exc_info)) if exc_info[0] else None
         del exc_info
 
-        messages = self._format(level, message, params, caller, exception)
+        messages = self._format(level, log_type, message, tag, params, caller, exception)
 
         with self._lock:
             if self._closed:
@@ -160,13 +159,13 @@ class TelegramLogger:
 
             try:
                 task = self._executor.submit(self._deliver, messages, self.topics.get(level))
-            except Exception as exc:
+            except Exception as e:
                 self._pending -= 1
 
                 if not self._pending:
                     self._lock.notify_all()
 
-                self._warn('TelegramLogger enqueue failed: ' + type(exc).__name__)
+                self._warn('Enqueue failed', e)
 
                 return None
 
@@ -179,16 +178,17 @@ class TelegramLogger:
                 self._lock.notify_all()
 
     def flush(self):
-        """Дождаться отправки сообщений, которые уже стоят в очереди."""
+        """
+        Дождаться завершения попыток отправки принятых записей.
+        """
         with self._lock:
             while self._pending:
                 self._lock.wait()
 
     def shutdown(self, wait: bool = True):
-        """Остановить фоновую отправку.
-
-        wait=True дожидается очереди.
-        wait=False отменяет ещё не начатые сообщения и возвращается сразу.
+        """
+        Прекратить приём логов и остановить фоновую отправку.
+        :param wait: дождаться очереди; иначе отменить ещё не начатые записи.
         """
 
         with self._lock:
@@ -201,22 +201,27 @@ class TelegramLogger:
     def _format(
         self,
         level: int,
-        message: str,
+        log_type: str,
+        message: Optional[str],
+        tag: Optional[str],
         params: Optional[Dict[str, Any]],
         caller: Tuple[str, str, str, int],
         exception: Optional[str],
     ) -> List[str]:
-        module, path, function, line = caller
+        _module, path, function, line = caller
 
         sections = [
-            ('Level', '#' + logging.getLevelName(level), '', ''),
-            ('Logger', self.name or module, '<code>', '</code>'),
+            ('Level', f'#{logging.getLevelName(level)}', '', ''),
+            ('Type', log_type, '<code>', '</code>'),
             ('Date', datetime.now().astimezone().isoformat(timespec='seconds'), '', ''),
-            ('Message', message, '<i>', '</i>'),
+            ('Message', message if message is not None else '', '<i>', '</i>'),
             ('Path', path, '<code>', '</code>'),
             ('Function', function, '<code>', '</code>'),
             ('Line', line, '', ''),
         ]
+
+        if tag:
+            sections.insert(2, ('Tag', tag, '<code>', '</code>'))
 
         if exception:
             sections.append((
@@ -227,13 +232,15 @@ class TelegramLogger:
             ))
 
         if params is not None:
-            # json.dumps падает на циклической ссылке. Тогда в лог уходит обычный текст
+            # При сбое сериализации сохраняем основное сообщение и доступный текст параметров.
             try:
-                params_text = json.dumps(params, ensure_ascii=False, indent=2, default=str)
-            except (TypeError, ValueError):
+                params_text = json.dumps(params, ensure_ascii=False, default=str)
+            except Exception as e:
+                self._warn('Params serialization failed', e)
                 try:
                     params_text = str(params)
-                except Exception:
+                except Exception as e:
+                    self._warn('Params text conversion failed', e)
                     params_text = '<unprintable params>'
 
             sections.append((
@@ -257,9 +264,10 @@ class TelegramLogger:
                 chunk = text[start:start + 1800]
 
                 if label:
-                    block = f'<b>{label}:</b>\n' + opening + escape(chunk) + closing
+                    separator = '\n' if opening.startswith('<pre>') else ' '
+                    block = f'<b>{label}:</b>{separator}{opening}{escape(chunk)}{closing}'
                 else:
-                    block = opening + escape(chunk) + closing
+                    block = f'{opening}{escape(chunk)}{closing}'
 
                 # Длина для Bot API считается в UTF-16, лимит сообщения — 4096
                 block_size = len(chunk.encode('utf-16-le')) // 2
@@ -268,8 +276,8 @@ class TelegramLogger:
                     block_size += len(label) + 2
 
                 if current:
-                    candidate = current + '\n\n' + block
-                    candidate_size = current_size + 2 + block_size
+                    candidate = f'{current}\n{block}'
+                    candidate_size = current_size + 1 + block_size
                 else:
                     candidate = block
                     candidate_size = block_size
@@ -290,6 +298,10 @@ class TelegramLogger:
     def _deliver(self, messages: List[str], topic: Optional[int]):
         try:
             if self._bot is None:
+                # Telegram-зависимости нужны только при первой отправке.
+                from integration_utils.vendors.telegram import Bot
+                from integration_utils.vendors.telegram.utils.request import Request
+
                 self._bot = Bot(
                     self._token,
                     base_url=self.telegram_api_base_url,
@@ -308,15 +320,32 @@ class TelegramLogger:
                         message_thread_id=topic or None,
                         timeout=self.timeout[1],
                     )
-                except Exception as exc:
-                    self._warn('TelegramLogger delivery failed: ' + type(exc).__name__)
+                except Exception as e:
+                    self._warn('Delivery failed', e)
 
-        except Exception as exc:
-            self._warn('TelegramLogger delivery failed: ' + type(exc).__name__)
+        except Exception as e:
+            self._warn('Delivery failed', e)
 
-    @staticmethod
-    def _warn(message: str):
+    def _warn(self, message: str, error: Optional[BaseException] = None):
+        """
+        Записать сбой логгера без повторной отправки через Telegram.
+        """
+        log_tag = 'telegram_logger.TelegramLogger'
+        diagnostic = f'{log_tag}: {message}'
+        if error is not None:
+            error_traceback = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
+            diagnostic = f'{diagnostic}\n{error_traceback}'
+        diagnostic = diagnostic.replace(self._token, '<hidden>')
+
         try:
-            warnings.warn(message, RuntimeWarning, stacklevel=2)
-        except Exception:
-            pass
+            warnings.warn(diagnostic, RuntimeWarning, stacklevel=2)
+        except Exception as e:
+            # Фильтр warnings может превратить предупреждение в исключение.
+            warning_traceback = ''.join(traceback.format_exception(type(e), e, e.__traceback__))
+            fallback = f'{diagnostic}\nWarning emission failed:\n{warning_traceback}'
+            fallback = fallback.replace(self._token, '<hidden>')
+            try:
+                os.write(2, f'{fallback}\n'.encode('utf-8', errors='backslashreplace'))
+            except OSError:
+                # При закрытом stderr доступного канала диагностики больше нет.
+                pass
