@@ -1,5 +1,6 @@
 import six
 from requests import Response
+from requests.exceptions import SSLError
 from django.http import JsonResponse
 
 from integration_utils.bitrix24.functions.log_metadata import batch_error_details, error_details
@@ -822,6 +823,11 @@ class BitrixConnectionError(BaseConnectionError):
     """
     @property
     def friendly_error(self):
+        if isinstance(self.requests_connection_error, SSLError):
+            return (
+                'Не удалось подключиться к порталу Битрикс24 из-за проблемы с SSL-сертификатом. '
+                'Сертификат просрочен или недействителен. '
+            )
         return 'Не удалось подключиться к порталу Битрикс24'
 
 
