@@ -826,7 +826,7 @@ class BitrixConnectionError(BaseConnectionError):
         if isinstance(self.requests_connection_error, SSLError):
             return (
                 'Не удалось подключиться к порталу Битрикс24 из-за проблемы с SSL-сертификатом. '
-                'Сертификат просрочен или недействителен. '
+                'Возможно, сертификат просрочен или недействителен. '
             )
         return 'Не удалось подключиться к порталу Битрикс24'
 
