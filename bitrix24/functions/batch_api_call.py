@@ -170,6 +170,9 @@ def batch_api_call(
 
     Для авторизации используется bitrix_user_token
 
+    :param refresh: при expired_token разрешить одно обновление токена.
+        После обновления продолжаем с текущего пакета, сохраняя ответы предыдущих.
+
     :param bitrix_user_token: токен для выполнения запроса
 
     :param methods: описание методов:
@@ -375,9 +378,13 @@ def batch_api_call(
                     raise ExpiredToken(status_code=response.status_code)
 
                 if bitrix_user_token.refresh(timeout=timeout):
-                    # Если обновление токена прошло успешно, повторить запрос
-                    return batch_api_call(methods, bitrix_user_token, halt=halt, chunk_size=chunk_size, timeout=timeout,
-                                           log_prefix=log_prefix, refresh=False)
+                    # В responses уже учтены все команды предыдущих пакетов, включая ошибки.
+                    responses.update(batch_api_call(
+                        methods[len(responses):], bitrix_user_token,
+                        halt=halt, chunk_size=chunk_size, timeout=timeout,
+                        log_prefix=log_prefix, refresh=False,
+                    ))
+                    return responses
             if error:
                 raise BatchApiCallError(reason=response)
 
