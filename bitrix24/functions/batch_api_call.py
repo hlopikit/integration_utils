@@ -170,6 +170,10 @@ def batch_api_call(
 
     Для авторизации используется bitrix_user_token
 
+    :param refresh: при expired_token разрешить одно обновление токена на каждый пакет.
+        После обновления повторяется только текущий пакет. При повторном expired_token
+        в том же пакете или при refresh=False вызывающий код получает ExpiredToken.
+
     :param bitrix_user_token: токен для выполнения запроса
 
     :param methods: описание методов:
@@ -236,26 +240,22 @@ def batch_api_call(
     if chunk_size < 1 or chunk_size > 50:
         raise ValueError('chunk_size must be within the range [1, 50]')
 
-    webhook = False
-    domain = getattr(bitrix_user_token, 'domain', None)
-    if not domain:
-        domain = bitrix_user_token.user.portal.domain
+    @sensitive_variables()
+    def get_request_auth():
+        domain = getattr(bitrix_user_token, 'domain', None) or bitrix_user_token.user.portal.domain
+        if bitrix_user_token.web_hook_auth:
+            return domain, bitrix_user_token.web_hook_auth, True
 
-    log_tag = 'integration_utils.bitrix24.functions.batch_api_call.batch_api_call'
-    log_params = log_context(domain, 'batch')
-
-    if bitrix_user_token.web_hook_auth:
-        auth_token = bitrix_user_token.web_hook_auth
-        webhook = True
-
-    else:
         app = getattr(bitrix_user_token, 'application', None)
         if app and getattr(app, 'is_webhook', False):
             auth_token = '{}/{}'.format(bitrix_user_token.user.bitrix_id, bitrix_user_token.auth_token)
-            webhook = True
+            return domain, auth_token, True
 
-        else:
-            auth_token = bitrix_user_token.auth_token
+        return domain, bitrix_user_token.auth_token, False
+
+    domain, auth_token, webhook = get_request_auth()
+    log_tag = 'integration_utils.bitrix24.functions.batch_api_call.batch_api_call'
+    log_params = log_context(domain, 'batch')
 
     if not methods:
         return BatchResultDict()
@@ -317,7 +317,10 @@ def batch_api_call(
             )
 
     # Берем по chunk_size методов и отправляем запросы
-    for part in parts_methods:
+    part_index = 0
+    part_refreshed = False
+    while part_index < len(parts_methods):
+        part = parts_methods[part_index]
         method_counts = {}
         for name, _ in part:
             method = safe_methods[name]
@@ -371,18 +374,21 @@ def batch_api_call(
         else:  # response - json
             error = data.get('error')
             if error == 'expired_token' and bitrix_user_token:
-                if not refresh:
+                if not refresh or part_refreshed:
                     raise ExpiredToken(status_code=response.status_code)
 
                 if bitrix_user_token.refresh(timeout=timeout):
-                    # Если обновление токена прошло успешно, повторить запрос
-                    return batch_api_call(methods, bitrix_user_token, halt=halt, chunk_size=chunk_size, timeout=timeout,
-                                           log_prefix=log_prefix, refresh=False)
+                    domain, auth_token, webhook = get_request_auth()
+                    log_params = log_context(domain, 'batch')
+                    part_refreshed = True
+                    continue
             if error:
                 raise BatchApiCallError(reason=response)
 
             add_response(part_request_names=[name for name, _ in part],
                          part_resp=data)
+            part_index += 1
+            part_refreshed = False
 
     return responses
 
